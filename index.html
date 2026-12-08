@@ -30,10 +30,10 @@
     .notice { border: 1px solid var(--line); border-radius: 8px; padding: 0.75rem; background: #fff; }
     @media (min-width: 36rem) { dl { grid-template-columns: 10rem 1fr; } dd { margin: 0; } }
     @media (max-width: 35.99rem) {
-      table, tbody, tr, td { display: block; width: 100%; }
+      table, tbody, tr, td, th[scope="row"] { display: block; width: 100%; }
       thead { position: absolute; left: -9999px; }
       tr { border-bottom: 1px solid var(--line); padding: 0.5rem 0; }
-      td { border: 0; padding: 0.15rem 0.4rem; }
+      td, th[scope="row"] { border: 0; padding: 0.15rem 0.4rem; }
       td::before { content: attr(data-label) ": "; font-weight: 600; color: var(--muted); }
     }
   </style>
@@ -84,7 +84,16 @@
 
   <script>
     var LOINC = "http://loinc.org";
-    var CODES = { height: "8302-2", bpPanel: "85354-9", systolic: "8480-6", diastolic: "8462-4", hdl: "2085-9", ldl: "13457-7" };
+    var CODES = {
+      height: "8302-2",
+      bpPanel: "85354-9",
+      bpPanelAlt: "55284-4",
+      systolic: "8480-6",
+      diastolic: "8462-4",
+      hdl: "2085-9",
+      ldl: "13457-7",
+      ldlDirect: "18262-6"
+    };
 
     var params = new URLSearchParams(location.search);
     var cameBackFromAuth = params.has("code") || params.has("error") || params.has("state");
@@ -124,7 +133,7 @@
       document.getElementById("id-age").textContent = formatAge(patient.birthDate);
     }
 
-    // Requests ONE read: Observation?patient=<authorized id>&code=<six LOINC codes>.
+    // Requests ONE read: Observation?patient=<authorized id>&code=<LOINC codes>.
     // Reads: code, valueQuantity, component, effectiveDateTime, issued.
     // Student sees: "Loading results…", then the four rows, an empty-state
     // message, or a plain error (identity stays visible in every case).
@@ -154,17 +163,16 @@
     // Decides between the empty state and the table.
     // Student sees: either "The sandbox patient has no matching observations." or four rows.
     function renderResults(list) {
-      var rows = [
-        simpleRow("Height", list, CODES.height),
-        bloodPressureRow(list),
-        simpleRow("HDL", list, CODES.hdl),
-        simpleRow("LDL", list, CODES.ldl)
-      ];
-      var anyMatch = rows.some(function (r) { return r.found; }) || list.length > 0;
       if (!list.length) {
         document.getElementById("results-empty").hidden = false;
         return;
       }
+      var rows = [
+        simpleRow("Height", list, CODES.height),
+        bloodPressureRow(list),
+        simpleRow("HDL", list, CODES.hdl),
+        ldlRow(list)
+      ];
       var body = document.getElementById("results-body");
       body.textContent = "";
       rows.forEach(function (r) {
@@ -177,7 +185,7 @@
       document.getElementById("results-table").hidden = false;
     }
 
-    // Builds one table cell. data-label lets phones show "Value: 180 cm" without a header row.
+    // Builds one table cell. data-label lets phones show "Value: 172 cm" without a header row.
     function addCell(tr, label, text, isHeader, faded) {
       var cell = document.createElement(isHeader ? "th" : "td");
       if (isHeader) cell.scope = "row";
@@ -191,17 +199,29 @@
     // Student sees e.g. "172 cm" with its date, or "Not recorded".
     function simpleRow(label, list, code) {
       var obs = newest(list.filter(function (o) { return hasCode(o.code, code) && quantity(o.valueQuantity); }));
-      if (!obs) return { label: label, text: "", date: "", found: false };
-      return { label: label, text: formatQuantity(obs.valueQuantity), date: formatDate(obsDate(obs)), found: true };
+      if (!obs) return { label: label, text: "", date: "", raw: "", found: false };
+      return { label: label, text: formatQuantity(obs.valueQuantity), date: formatDate(obsDate(obs)), raw: obsDate(obs), found: true };
     }
 
-    // Blood pressure. Prefers the 85354-9 panel and reads component[] for 8480-6 (systolic)
-    // and 8462-4 (diastolic). If no panel, uses the newest separate systolic and diastolic
-    // observations. Student sees "120/80 mmHg" with its date, or "Not recorded".
+    // LDL: uses the newest result from either 13457-7 (calculated) or 18262-6 (direct).
+    // Reads valueQuantity. Student sees e.g. "95 mg/dL" with its date, or "Not recorded".
+    function ldlRow(list) {
+      var a = simpleRow("LDL", list, CODES.ldl);
+      var b = simpleRow("LDL", list, CODES.ldlDirect);
+      if (!a.found) return b;
+      if (!b.found) return a;
+      return (Date.parse(a.raw) || 0) >= (Date.parse(b.raw) || 0) ? a : b;
+    }
+
+    // Blood pressure. Prefers the 85354-9 panel (or the older 55284-4 panel) and reads
+    // component[] for 8480-6 (systolic) and 8462-4 (diastolic). If there is no panel, uses
+    // the newest separate systolic and diastolic observations.
+    // Student sees "120/80 mmHg" with its date, or "Not recorded".
     function bloodPressureRow(list) {
       var label = "Blood pressure";
       var panels = list.filter(function (o) {
-        return hasCode(o.code, CODES.bpPanel) && componentQty(o, CODES.systolic) && componentQty(o, CODES.diastolic);
+        return (hasCode(o.code, CODES.bpPanel) || hasCode(o.code, CODES.bpPanelAlt))
+          && componentQty(o, CODES.systolic) && componentQty(o, CODES.diastolic);
       });
       var panel = newest(panels);
       var sys, dia, when;
@@ -215,7 +235,7 @@
         if (!s || !d) return { label: label, text: "", date: "", found: false };
         sys = s.valueQuantity;
         dia = d.valueQuantity;
-        when = obsDate(s) >= obsDate(d) ? obsDate(s) : obsDate(d);
+        when = (Date.parse(obsDate(s)) || 0) >= (Date.parse(obsDate(d)) || 0) ? obsDate(s) : obsDate(d);
       }
       var unit = sys.unit || sys.code || dia.unit || dia.code || "";
       return { label: label, text: sys.value + "/" + dia.value + (unit ? " " + unit : ""), date: formatDate(when), found: true };
@@ -249,10 +269,12 @@
       })[0];
     }
 
-    // Turns a Quantity into "value unit", e.g. "55 mg/dL".
+    // Turns a Quantity into "value unit", e.g. "55 mg/dL". Rounds long decimals to 1 place.
     function formatQuantity(q) {
       var unit = q.unit || q.code || "";
-      return q.value + (unit ? " " + unit : "");
+      var n = Number(q.value);
+      var value = isNaN(n) ? q.value : Math.round(n * 10) / 10;
+      return value + (unit ? " " + unit : "");
     }
 
     // Turns an ISO date/time into a readable date, e.g. "Mar 4, 2024". Empty if missing.
