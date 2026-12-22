@@ -39,6 +39,7 @@
     <div id="record" hidden>
       <p id="status" class="muted" role="status" aria-live="polite">Loading your record…</p>
       <p id="error" class="error" role="alert" hidden></p>
+      <p class="muted">Demo app with made-up sandbox patients. It shows only what this one server has on file, so your record may be incomplete. It does not say whether a result is normal and is not medical advice.</p>
 
       <section><h2>Patient</h2><p id="patient"></p></section>
       <section><h2>Problems</h2><ul id="problems"><li class="muted">Loading…</li></ul></section>
@@ -53,6 +54,7 @@
       <section>
         <h2>SMART Health Link</h2>
         <p class="muted">Creates a SMART Health Link and hosts the encrypted summary on the public SHL demo server so you can scan right away.</p>
+        <p class="muted">The link shares your whole record from this page, plus survey answers that are not shown here. Anyone with the link or code can open it.</p>
         <button id="share" type="button" disabled>Create health link</button>
         <p id="share-status" class="muted" role="status" aria-live="polite"></p>
         <label for="share-link" id="share-link-label" class="muted" hidden>Health link</label>
@@ -113,10 +115,11 @@
         search(client, "Observation", id, "&_sort=-date")
       ]).then(function (r) {
         summary = { patient: patient, problems: r[0], allergies: r[1], medications: r[2], immunizations: r[3], results: r[4] };
-        fillList("problems", r[0], function (x) { return codeText(x.code); });
-        fillList("allergies", r[1], function (x) { return codeText(x.code); });
-        fillList("medications", r[2], medicationName);
-        fillList("immunizations", r[3], function (x) { return codeText(x.vaccineCode); });
+        fillList("problems", r[0], function (x) { return withDetails(codeText(x.code), codeText(x.clinicalStatus), x.onsetDateTime, "started "); });
+        fillList("allergies", r[1], function (x) { return withDetails(codeText(x.code), codeText(x.clinicalStatus)); },
+          "No allergy records were found. This does not mean you have no allergies.");
+        fillList("medications", r[2], function (x) { return withDetails(medicationName(x), x.status, x.authoredOn, "prescribed "); });
+        fillList("immunizations", r[3], function (x) { return withDetails(codeText(x.vaccineCode), x.status, x.occurrenceDateTime, ""); });
         showResults(r[4]);
         document.getElementById("status").hidden = true;
         document.getElementById("share").disabled = false;
@@ -131,11 +134,20 @@
         .catch(function () { var none = []; none.failed = true; return none; });
     }
 
-    function fillList(id, items, label) {
+    // Fills one list. Three different messages: records, nothing on file, or could not load.
+    function fillList(id, items, label, emptyText) {
       var ul = document.getElementById(id);
       ul.textContent = "";
-      if (!items.length) { addLi(ul, items.failed ? "Could not load. Try signing in again." : "None recorded"); return; }
+      if (!items.length) { addLi(ul, items.failed ? "Could not load. Try signing in again." : (emptyText || "None recorded")); return; }
       items.forEach(function (x) { addLi(ul, label(x) || "Unnamed"); });
+    }
+
+    // Adds status and date, e.g. "Ibuprofen 200 MG Oral Tablet (stopped, prescribed Mar 21, 2017)",
+    // so a stopped medicine or a resolved problem is not mistaken for a current one.
+    function withDetails(name, status, iso, dateLabel) {
+      var parts = [status ? status.toLowerCase() : "status not recorded"];
+      if (iso) parts.push(dateLabel + dateText(iso));
+      return (name || "Unnamed") + " (" + parts.join(", ") + ")";
     }
 
     function addLi(ul, text) {
@@ -244,11 +256,13 @@
 
     // "92.9 kg (Dec 4, 2025)"
     function valueAndDate(o) {
-      var iso = resultDate(o);
-      // A date with no time is read as local time so it does not slip back a day.
+      return (resultValue(o) || "Not recorded") + " (" + dateText(resultDate(o)) + ")";
+    }
+
+    // A date with no time is read as local time so it does not slip back a day.
+    function dateText(iso) {
       var d = new Date(iso.length === 10 ? iso + "T00:00:00" : iso);
-      var date = isNaN(d.getTime()) ? "date not recorded" : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-      return (resultValue(o) || "Not recorded") + " (" + date + ")";
+      return isNaN(d.getTime()) ? "date not recorded" : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
     }
 
     // Reads the value only. Blood pressure reads systolic/diastolic from component.
@@ -366,7 +380,11 @@
         section: codes.map(function (c, i) {
           var s = { title: c[0], code: loinc(c[1], c[0]) };
           if (lists[i].length) s.entry = lists[i].map(function (e) { return { reference: e.fullUrl }; });
-          else s.emptyReason = { text: "No information available" };
+          else {
+            // Tells the recipient "could not be retrieved" apart from "nothing on file".
+            var failed = data[["problems", "allergies", "medications", "immunizations", "results"][i]].failed;
+            s.emptyReason = { text: failed ? "Could not be retrieved" : "No records found on this server" };
+          }
           return s;
         })
       };
