@@ -11,6 +11,9 @@
     main { max-width: 42rem; margin: 0 auto; padding: 1rem 1.25rem 3rem; }
     h1 { font-size: 2rem; margin: 1rem 0; }
     h2 { font-size: 1.1rem; margin: 1.25rem 0 0.4rem; }
+    h3 { font-size: 1rem; margin: 1rem 0 0.25rem; }
+    details { margin: 0 0 0.35rem; }
+    summary { cursor: pointer; color: #0b4f9c; padding: 0.15rem 0; }
     ul { margin: 0; padding-left: 1.2rem; }
     li { margin: 0.1rem 0; }
     a { color: #0b4f9c; }
@@ -42,7 +45,10 @@
       <section><h2>Allergies</h2><ul id="allergies"><li class="muted">Loading…</li></ul></section>
       <section><h2>Medications</h2><ul id="medications"><li class="muted">Loading…</li></ul></section>
       <section><h2>Immunizations</h2><ul id="immunizations"><li class="muted">Loading…</li></ul></section>
-      <section><h2>Results</h2><ul id="results"><li class="muted">Loading…</li></ul></section>
+      <section><h2>Results</h2>
+        <p class="muted">Your latest value for each test. Open "earlier" to see past values.</p>
+        <div id="results"><p class="muted">Loading…</p></div>
+      </section>
 
       <section>
         <h2>SMART Health Link</h2>
@@ -96,7 +102,7 @@
     });
 
     // Reads each summary section for the signed-in patient only.
-    // Observations follow up to 5 pages, newest first, so all results show.
+    // Follows every page of results, so nothing is cut off.
     function loadSummary(client, patient) {
       var id = client.patient.id;
       return Promise.all([
@@ -111,23 +117,24 @@
         fillList("allergies", r[1], function (x) { return codeText(x.code); });
         fillList("medications", r[2], medicationName);
         fillList("immunizations", r[3], function (x) { return codeText(x.vaccineCode); });
-        fillList("results", r[4], resultText);
+        showResults(r[4]);
         document.getElementById("status").hidden = true;
         document.getElementById("share").disabled = false;
       });
     }
 
-    // One search: <type>?patient=<id>. A failed search shows as an empty list.
+    // One search: <type>?patient=<id>. A failed search is marked so the
+    // page says "Could not load" instead of wrongly saying "None recorded".
     function search(client, type, id, extra) {
-      return client.request(type + "?patient=" + encodeURIComponent(id) + "&_count=100" + extra, { pageLimit: 5, flat: true })
+      return client.request(type + "?patient=" + encodeURIComponent(id) + "&_count=100" + extra, { pageLimit: 0, flat: true })
         .then(function (items) { return (items || []).filter(function (x) { return x && x.resourceType === type; }); })
-        .catch(function () { return []; });
+        .catch(function () { var none = []; none.failed = true; return none; });
     }
 
     function fillList(id, items, label) {
       var ul = document.getElementById(id);
       ul.textContent = "";
-      if (!items.length) { addLi(ul, "None recorded"); return; }
+      if (!items.length) { addLi(ul, items.failed ? "Could not load. Try signing in again." : "None recorded"); return; }
       items.forEach(function (x) { addLi(ul, label(x) || "Unnamed"); });
     }
 
@@ -137,18 +144,128 @@
       ul.appendChild(li);
     }
 
-    // "Name: value unit". Blood pressure reads systolic/diastolic from component.
-    function resultText(o) {
+    // Result groups, in page order. Each test is [LOINC code, plain name].
+    // To move or rename a test, edit this list.
+    var GROUPS = [
+      { title: "Vital signs", category: "vital-signs", tests: [
+        ["85354-9", "Blood pressure"], ["55284-4", "Blood pressure"], ["8867-4", "Heart rate"], ["9279-1", "Breathing rate"],
+        ["8310-5", "Body temperature"], ["2708-6", "Oxygen level"], ["59408-5", "Oxygen level"],
+        ["8302-2", "Height"], ["29463-7", "Weight"], ["39156-5", "Body mass index (BMI)"], ["72514-3", "Pain (0 to 10)"]] },
+      { title: "Cholesterol", tests: [
+        ["2093-3", "Total cholesterol"], ["18262-6", "LDL cholesterol"], ["13457-7", "LDL cholesterol (calculated)"],
+        ["2085-9", "HDL cholesterol"], ["2571-8", "Triglycerides"]] },
+      { title: "Blood sugar", tests: [
+        ["4548-4", "Hemoglobin A1c"], ["2345-7", "Glucose"], ["2339-0", "Glucose (whole blood)"]] },
+      { title: "Blood count", tests: [
+        ["6690-2", "White blood cells"], ["789-8", "Red blood cells"], ["718-7", "Hemoglobin"], ["4544-3", "Hematocrit"],
+        ["777-3", "Platelets"], ["787-2", "Red cell size (MCV)"], ["785-6", "Hemoglobin per red cell (MCH)"],
+        ["786-4", "Hemoglobin concentration (MCHC)"], ["788-0", "Red cell size variation (RDW)"], ["21000-5", "Red cell size variation (RDW)"],
+        ["32623-1", "Platelet size (MPV)"], ["32207-3", "Platelet size variation (PDW)"]] },
+      { title: "Kidney function and electrolytes", tests: [
+        ["2160-0", "Creatinine"], ["38483-4", "Creatinine (whole blood)"], ["33914-3", "Kidney filtration rate (GFR)"],
+        ["3094-0", "Urea nitrogen (BUN)"], ["6299-2", "Urea nitrogen (BUN, whole blood)"],
+        ["2951-2", "Sodium"], ["2947-0", "Sodium (whole blood)"], ["2823-3", "Potassium"], ["6298-4", "Potassium (whole blood)"],
+        ["2075-0", "Chloride"], ["2069-3", "Chloride (whole blood)"], ["2028-9", "Carbon dioxide"], ["20565-8", "Carbon dioxide (whole blood)"],
+        ["17861-6", "Calcium"], ["49765-1", "Calcium (whole blood)"], ["19123-9", "Magnesium"], ["21377-7", "Magnesium (whole blood)"]] },
+      { title: "Liver function and proteins", tests: [
+        ["1742-6", "ALT"], ["1920-8", "AST"], ["6768-6", "Alkaline phosphatase"], ["1975-2", "Total bilirubin"],
+        ["1751-7", "Albumin"], ["2885-2", "Total protein"]] },
+      { title: "Heart and clotting", tests: [
+        ["89579-7", "Troponin I"], ["71425-3", "NT-proBNP"], ["33762-6", "NT-proBNP"], ["6301-6", "INR"], ["3173-2", "Clotting time (aPTT)"]] },
+      { title: "Other lab results", category: "laboratory", tests: [] },
+      { title: "Questionnaires", category: "survey", tests: [
+        ["55758-7", "Depression screen (PHQ-2)"], ["44261-6", "Depression questionnaire (PHQ-9)"], ["70274-6", "Anxiety questionnaire (GAD-7)"],
+        ["75626-2", "Alcohol use (AUDIT-C)"], ["82667-7", "Drug use (DAST-10)"], ["76504-0", "Relationship safety (HARK)"]] },
+      { title: "Lifestyle and household", category: "social-history", tests: [
+        ["72166-2", "Tobacco use"], ["93025-5", "Social needs survey (PRAPARE)"]] },
+      { title: "Other results", tests: [] }
+    ];
+
+    // Finds the group, position and plain name for one Observation. Tests not in
+    // GROUPS keep their original name and are placed by their FHIR category.
+    function placeResult(o) {
+      var codes = ((o.code && o.code.coding) || []).map(function (c) { return c.code; });
+      for (var g = 0; g < GROUPS.length; g++) {
+        for (var t = 0; t < GROUPS[g].tests.length; t++) {
+          if (codes.indexOf(GROUPS[g].tests[t][0]) !== -1) return { group: g, order: t, name: GROUPS[g].tests[t][1], key: GROUPS[g].tests[t][0] };
+        }
+      }
+      var cats = [];
+      (o.category || []).forEach(function (c) { (c.coding || []).forEach(function (k) { cats.push(k.code); }); });
+      var group = GROUPS.length - 1;
+      GROUPS.forEach(function (x, i) { if (x.category && cats.indexOf(x.category) !== -1) group = i; });
       var name = codeText(o.code) || "Result";
+      return { group: group, order: 999, name: name, key: codes[0] || name };
+    }
+
+    // Shows one line per test under its group heading: newest value and date.
+    // Older values of the same test go in a closed "earlier" list under it.
+    function showResults(items) {
+      var box = document.getElementById("results");
+      box.textContent = "";
+      if (!items.length) {
+        var none = document.createElement("p");
+        none.textContent = items.failed ? "Could not load your results. Try signing in again." : "None recorded";
+        box.appendChild(none);
+        return;
+      }
+      var tests = {};
+      items.slice().sort(function (a, b) { return resultTime(b) - resultTime(a); }).forEach(function (o) {
+        var place = placeResult(o), id = place.group + "|" + place.key;
+        if (!tests[id]) tests[id] = { place: place, results: [] };
+        tests[id].results.push(o);
+      });
+      GROUPS.forEach(function (group, g) {
+        var rows = Object.keys(tests).map(function (k) { return tests[k]; })
+          .filter(function (t) { return t.place.group === g; })
+          .sort(function (a, b) { return a.place.order - b.place.order || a.place.name.localeCompare(b.place.name); });
+        if (!rows.length) return;
+        var h = document.createElement("h3");
+        h.textContent = group.title;
+        var ul = document.createElement("ul");
+        rows.forEach(function (t) {
+          addLi(ul, t.place.name + ": " + valueAndDate(t.results[0]));
+          if (t.results.length < 2) return;
+          var details = document.createElement("details"), label = document.createElement("summary"), older = document.createElement("ul");
+          label.textContent = (t.results.length - 1) + " earlier";
+          label.setAttribute("aria-label", label.textContent + " for " + t.place.name);
+          t.results.slice(1).forEach(function (o) { addLi(older, valueAndDate(o)); });
+          details.appendChild(label);
+          details.appendChild(older);
+          ul.lastChild.appendChild(details);
+        });
+        box.appendChild(h);
+        box.appendChild(ul);
+      });
+    }
+
+    function resultDate(o) { return o.effectiveDateTime || (o.effectivePeriod && o.effectivePeriod.start) || o.issued || ""; }
+    function resultTime(o) { return Date.parse(resultDate(o)) || 0; }
+
+    // "92.9 kg (Dec 4, 2025)"
+    function valueAndDate(o) {
+      var iso = resultDate(o);
+      // A date with no time is read as local time so it does not slip back a day.
+      var d = new Date(iso.length === 10 ? iso + "T00:00:00" : iso);
+      var date = isNaN(d.getTime()) ? "date not recorded" : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+      return (resultValue(o) || "Not recorded") + " (" + date + ")";
+    }
+
+    // Reads the value only. Blood pressure reads systolic/diastolic from component.
+    function resultValue(o) {
       var comps = Array.isArray(o.component) ? o.component : [];
       var sys = compValue(comps, "8480-6"), dia = compValue(comps, "8462-4");
-      if (sys && dia) return name + ": " + Math.round(sys.value) + "/" + Math.round(dia.value) + " " + cleanUnit(sys.unit || sys.code || "");
-      if (hasValue(o.valueQuantity)) return name + ": " + formatQuantity(o.valueQuantity);
-      if (o.valueCodeableConcept) return name + ": " + codeText(o.valueCodeableConcept);
-      if (o.valueString) return name + ": " + o.valueString;
-      var parts = comps.filter(function (c) { return hasValue(c.valueQuantity); })
-        .map(function (c) { return codeText(c.code) + " " + formatQuantity(c.valueQuantity); });
-      return parts.length ? name + ": " + parts.join("; ") : name;
+      if (sys && dia) return Math.round(sys.value) + "/" + Math.round(dia.value) + " " + cleanUnit(sys.unit || sys.code || "");
+      if (hasValue(o.valueQuantity)) return formatQuantity(o.valueQuantity);
+      if (o.valueCodeableConcept) return codeText(o.valueCodeableConcept).replace(/ \((finding|qualifier value|disorder)\)$/, "");
+      if (o.valueString) return o.valueString;
+      var income = compValue(comps, "63586-2"), people = compValue(comps, "63512-8");
+      if (income || people) {
+        return [income && "household income " + Number(income.value).toLocaleString() + " per year",
+          people && "people in household " + people.value].filter(Boolean).join(", ");
+      }
+      return comps.filter(function (c) { return hasValue(c.valueQuantity); })
+        .map(function (c) { return codeText(c.code) + " " + formatQuantity(c.valueQuantity); }).join("; ");
     }
 
     function compValue(comps, code) {
@@ -160,10 +277,16 @@
     }
 
     function hasValue(q) { return !!q && q.value !== undefined && q.value !== null; }
-    function cleanUnit(u) { return u === "mm[Hg]" ? "mmHg" : u; }
+    // Turns FHIR unit codes into readable units. Codes in braces, like {score}, are dropped.
+    function cleanUnit(u) {
+      var names = { "mm[Hg]": "mmHg", "Cel": "°C", "/min": "per minute", "kg/m2": "kg/m²", "10*3/uL": "thousand/µL", "10*6/uL": "million/µL" };
+      return names[u] || (/^\{.*\}$/.test(u) ? "" : u);
+    }
     function formatQuantity(q) {
       var n = Number(q.value);
-      var v = isNaN(n) ? q.value : Math.round(n * 10) / 10;
+      // Small numbers keep more digits so a value like 0.03 is not shown as 0.
+      var places = Math.abs(n) >= 10 ? 1 : Math.abs(n) >= 0.1 ? 2 : 4;
+      var v = isNaN(n) ? q.value : Number(n.toFixed(places));
       var u = cleanUnit(q.unit || q.code || "");
       return v + (u ? " " + u : "");
     }
