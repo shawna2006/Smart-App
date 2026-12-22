@@ -86,6 +86,18 @@
         </table>
       </section>
 
+      <section id="labs-section" aria-labelledby="labs-h" hidden>
+        <h2 id="labs-h">All lab results</h2>
+        <p id="labs-status" class="status" role="status" aria-live="polite"></p>
+        <p id="labs-empty" class="notice" hidden>No lab results were found for this patient.</p>
+        <p id="labs-error" class="error" hidden></p>
+        <table id="labs-table" hidden>
+          <caption class="status">Newest first</caption>
+          <thead><tr><th scope="col">Test</th><th scope="col">Value</th><th scope="col">Date</th></tr></thead>
+          <tbody id="labs-body"></tbody>
+        </table>
+      </section>
+
       <section id="summary-section" aria-labelledby="summary-h" hidden>
         <h2 id="summary-h">Other records</h2>
         <h3 id="problems-h">Problems</h3>
@@ -129,12 +141,12 @@
     var cameBackFromAuth = params.has("code") || params.has("error") || params.has("state");
     var summary = null;
 
-    // Keep the existing flow: ready() -> patient.read(). Then results and the summary load.
+    // Keep the existing flow: ready() -> patient.read(). Then results, labs and the summary load.
     FHIR.oauth2.ready().then(function (client) {
       showRecordShell();
       return client.patient.read().then(function (patient) {
         showIdentity(patient);
-        return Promise.all([loadResults(client), loadSummary(client, patient)]);
+        return Promise.all([loadResults(client), loadAllLabs(client), loadSummary(client, patient)]);
       });
     }).catch(function (error) {
       if (document.getElementById("record").hidden && !cameBackFromAuth) return;
@@ -196,6 +208,51 @@
         err.hidden = false;
         err.textContent = "We could not load your results right now. Your patient information above is still correct. Please try again later.";
       });
+    }
+
+    // Requests Observation?patient=<id>&category=laboratory&_sort=-date, following up to 5 pages.
+    // Reads: code (text or display), valueQuantity, valueString, component, effectiveDateTime, issued.
+    // Student sees: every lab result, newest first, e.g. "Glucose  92 mg/dL  Dec 4, 2020",
+    // or a plain message if there are none or the request fails.
+    function loadAllLabs(client) {
+      var section = document.getElementById("labs-section");
+      var status = document.getElementById("labs-status");
+      section.hidden = false;
+      status.textContent = "Loading lab results…";
+      var url = "Observation?patient=" + encodeURIComponent(client.patient.id)
+        + "&category=laboratory&_sort=-date&_count=100";
+      return client.request(url, { pageLimit: 5, flat: true }).then(function (items) {
+        status.textContent = "";
+        var list = (items || []).filter(function (r) { return r && r.resourceType === "Observation"; });
+        if (!list.length) { document.getElementById("labs-empty").hidden = false; return; }
+        list.sort(function (a, b) { return (Date.parse(obsDate(b)) || 0) - (Date.parse(obsDate(a)) || 0); });
+        var body = document.getElementById("labs-body");
+        body.textContent = "";
+        list.forEach(function (o) {
+          var tr = document.createElement("tr");
+          addCell(tr, "Test", codeText(o.code) || "Lab result", true);
+          var v = labValue(o);
+          addCell(tr, "Value", v || "Not recorded", false, !v);
+          addCell(tr, "Date", formatDate(obsDate(o)) || "Date not recorded");
+          body.appendChild(tr);
+        });
+        document.getElementById("labs-table").hidden = false;
+      }).catch(function () {
+        status.textContent = "";
+        var err = document.getElementById("labs-error");
+        err.hidden = false;
+        err.textContent = "We could not load your lab results right now. Please try again later.";
+      });
+    }
+
+    // Reads valueQuantity, then valueString, then component values, and returns display text.
+    function labValue(o) {
+      if (quantity(o.valueQuantity)) return formatQuantity(o.valueQuantity);
+      if (o.valueString) return o.valueString;
+      var comps = Array.isArray(o.component) ? o.component : [];
+      return comps.filter(function (c) { return quantity(c.valueQuantity); })
+        .map(function (c) { return (codeText(c.code) || "Value") + " " + formatQuantity(c.valueQuantity); })
+        .join("; ");
     }
 
     // Decides between the empty state and the table.
